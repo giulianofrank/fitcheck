@@ -769,6 +769,17 @@ renderModelSelect();
 renderStyleChips();
 load();
 
+const APP_VERSION = 6;
+$('#appVersion').textContent = `Version ${APP_VERSION} · Modell: ${settings.model}`;
 if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
-  navigator.serviceWorker.register('sw.js');
+  // Neue Version gefunden -> Seite einmal neu laden, damit sie sofort aktiv ist
+  let reloaded = false;
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+    reg.update();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update(); });
+  });
 }

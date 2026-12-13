@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=6">
   <title>Fitcheck</title>
 </head>
 <body>
@@ -107,6 +107,8 @@
         <p class="hint">Alle Fotos und Outfits liegen nur lokal im Browser. Ab und zu exportieren schadet nicht.</p>
       </div>
 
+      <p id="appVersion" class="hint" style="text-align:center"></p>
+
       <div class="card">
         <p class="label">Datenschutz</p>
         <p class="hint">Beim Analysieren wird das Foto an Google Gemini geschickt. Im kostenlosen Kontingent darf Google diese Daten zur Verbesserung seiner Modelle nutzen. Beim Outfit-Würfeln werden nur Textbeschreibungen gesendet, keine Fotos.</p>
@@ -155,6 +157,6 @@
   <div id="errorBox" class="errorbox"><span></span><button aria-label="Schließen">✕</button></div>
   <div id="toast"></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
