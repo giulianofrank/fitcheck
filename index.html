@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111111">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Fitcheck">
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="style.css">
+  <title>Fitcheck</title>
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="viewTitle">Outfit</h1>
+  </header>
+
+  <main>
+    <!-- OUTFIT -->
+    <section id="view-outfit" class="view active">
+      <p class="label">Stil</p>
+      <div id="styleChips" class="chips"></div>
+      <details id="profileBox" class="card profile">
+        <summary>★ Mein Stil beschreiben</summary>
+        <textarea id="styleProfile" rows="12" placeholder="z. B.: Clean Old Money mit leichtem Streetwear-Einfluss. Erdtöne, Navy, Creme, Weiß. Gerade geschnittene Hosen, Loafer oder cleane Sneaker, Polos, Strick. No-Gos: Neonfarben, große Logos, Skinny Jeans."></textarea>
+        <p class="hint">Wird automatisch gespeichert. Daran orientiert sich die KI bei „Mein Stil“ und bei No-Gos auch in den anderen Richtungen.</p>
+      </details>
+
+      <div class="row">
+        <label class="field">
+          <span class="label">Wetter</span>
+          <select id="weather">
+            <option value="">egal</option>
+            <option value="heiß">heiß</option>
+            <option value="mild">mild</option>
+            <option value="kalt">kalt</option>
+            <option value="regnerisch">Regen</option>
+          </select>
+        </label>
+        <label class="field grow">
+          <span class="label">Anlass (optional)</span>
+          <input id="occasion" type="text" placeholder="z. B. Schule, Date, Party">
+        </label>
+      </div>
+
+      <button id="rollBtn" class="btn primary big">Outfit würfeln</button>
+      <p id="rollHint" class="hint"></p>
+
+      <div id="outfitResult"></div>
+    </section>
+
+    <!-- KLEIDERSCHRANK -->
+    <section id="view-wardrobe" class="view">
+      <label id="uploadLabel" class="btn primary big upload">
+        + Fotos hinzufügen
+        <input id="fileInput" type="file" accept="image/*" multiple hidden>
+      </label>
+      <p class="hint">Einzelne Teile oder mehrere auf einmal (z. B. alles auf den Boden legen, nicht zu sehr überlappen). Die App erkennt jedes Teil und stellt es auf Weiß frei.</p>
+      <p id="procStatus" class="status"></p>
+      <div id="catFilter" class="chips small"></div>
+      <div id="wardrobeGrid" class="grid"></div>
+      <p id="wardrobeEmpty" class="empty">Noch nichts im Schrank. Lade ein paar Fotos hoch.</p>
+    </section>
+
+    <!-- GESPEICHERT -->
+    <section id="view-saved" class="view">
+      <div id="savedList"></div>
+      <p id="savedEmpty" class="empty">Noch keine Outfits gespeichert.</p>
+    </section>
+
+    <!-- EINSTELLUNGEN -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <p class="label">Gemini API-Key</p>
+        <input id="apiKey" type="password" placeholder="AIza…" autocomplete="off">
+        <p class="hint">Gratis unter aistudio.google.com → „Get API key“. Der Key bleibt nur auf diesem Gerät.</p>
+        <p class="label">Modell</p>
+        <div class="row">
+          <select id="model" class="grow"></select>
+          <button id="loadModels" class="btn">Laden</button>
+        </div>
+        <p class="label">Freistellen</p>
+        <select id="bgModel">
+          <option value="isnet_quint8">Schnell (lädt einmalig ca. 40 MB)</option>
+          <option value="isnet_fp16">Bessere Kanten (lädt einmalig ca. 80 MB)</option>
+        </select>
+        <p class="hint">Läuft direkt auf deinem Gerät, ohne Kosten. Beim ersten Foto wird das Modell einmal geladen.</p>
+        <button id="saveSettings" class="btn primary">Speichern</button>
+        <p id="settingsMsg" class="hint"></p>
+      </div>
+
+      <div class="card">
+        <p class="label">Backup</p>
+        <div class="row">
+          <button id="exportBtn" class="btn grow">Exportieren</button>
+          <label class="btn grow">Importieren<input id="importInput" type="file" accept="application/json" hidden></label>
+        </div>
+        <p class="hint">Alle Fotos und Outfits liegen nur lokal im Browser. Ab und zu exportieren schadet nicht.</p>
+      </div>
+
+      <div class="card">
+        <p class="label">Datenschutz</p>
+        <p class="hint">Beim Analysieren wird das Foto an Google Gemini geschickt. Im kostenlosen Kontingent darf Google diese Daten zur Verbesserung seiner Modelle nutzen. Beim Outfit-Würfeln werden nur Textbeschreibungen gesendet, keine Fotos.</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button data-view="outfit" class="active"><span>✦</span>Outfit</button>
+    <button data-view="wardrobe"><span>▦</span>Schrank</button>
+    <button data-view="saved"><span>♡</span>Gespeichert</button>
+    <button data-view="settings"><span>⚙</span>Setup</button>
+  </nav>
+
+  <!-- Bearbeiten-Sheet -->
+  <dialog id="itemSheet" class="sheet">
+    <form method="dialog" id="itemForm">
+      <img id="sheetImg" alt="">
+      <label class="field"><span class="label">Name</span><input id="fName" type="text"></label>
+      <label class="field"><span class="label">Kategorie</span><select id="fCategory"></select></label>
+      <label class="field"><span class="label">Farben (mit Komma)</span><input id="fColors" type="text"></label>
+      <p class="label">Passt zu Stil</p>
+      <div id="fStyles" class="chips small"></div>
+      <label class="field"><span class="label">Formalität: <b id="fFormalVal"></b></span><input id="fFormality" type="range" min="1" max="5"></label>
+      <div class="row">
+        <button value="delete" class="btn danger">Löschen</button>
+        <button value="cancel" class="btn grow">Abbrechen</button>
+        <button value="save" class="btn primary grow">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Erkannte Teile prüfen -->
+  <dialog id="reviewSheet" class="sheet">
+    <form method="dialog">
+      <h2 id="reviewTitle" class="sheet-title">Teile erkannt</h2>
+      <p class="hint">Tippe Teile an, die du nicht willst. Namen und Kategorie kannst du später im Schrank korrigieren.</p>
+      <div id="reviewGrid" class="grid"></div>
+      <div class="row">
+        <button value="cancel" class="btn grow">Verwerfen</button>
+        <button value="save" id="reviewSave" class="btn primary grow">Übernehmen</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
