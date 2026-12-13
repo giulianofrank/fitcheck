@@ -55,7 +55,7 @@ const state = {
 const settings = {
   get key() { return localStorage.getItem('apiKey') || ''; },
   get model() { return localStorage.getItem('model') || DEFAULT_MODEL; },
-  get bgModel() { return localStorage.getItem('bgModel') || 'isnet_quint8'; },
+  get bgModel() { return localStorage.getItem('bgModel') || 'isnet_fp16'; },
   get profile() { return localStorage.getItem('styleProfile') || ''; },
 };
 const feedback = {
@@ -126,30 +126,76 @@ function cropBox(canvas, box, pad = 0.04) {
   return c;
 }
 
-// Transparente Ränder wegschneiden, auf max. Größe bringen
+// Freisteller aufräumen: halbtransparente Schleier entfernen, kleine Reste (Boden, Flusen) löschen,
+// eng zuschneiden und auf max. Größe bringen. Liefert null, wenn kaum etwas übrig bleibt.
 async function trimTransparent(pngBlob, max = 720) {
   const bmp = await createImageBitmap(pngBlob);
+  const s0 = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
   const c = document.createElement('canvas');
-  c.width = bmp.width; c.height = bmp.height;
-  const g = c.getContext('2d');
-  g.drawImage(bmp, 0, 0);
-  const { data } = g.getImageData(0, 0, c.width, c.height);
-  let minX = c.width, minY = c.height, maxX = -1, maxY = -1;
-  for (let y = 0; y < c.height; y++) {
-    for (let x = 0; x < c.width; x++) {
-      if (data[(y * c.width + x) * 4 + 3] > 24) {
-        if (x < minX) minX = x; if (x > maxX) maxX = x;
-        if (y < minY) minY = y; if (y > maxY) maxY = y;
-      }
+  c.width = Math.max(1, Math.round(bmp.width * s0)); c.height = Math.max(1, Math.round(bmp.height * s0));
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const W = c.width, H = c.height, N = W * H;
+  const img = g.getImageData(0, 0, W, H), d = img.data;
+
+  // 1. Alpha härten
+  for (let i = 3; i < d.length; i += 4) { if (d[i] < 60) d[i] = 0; else if (d[i] > 210) d[i] = 255; }
+
+  // 2. Zusammenhängende Flächen finden (4er-Nachbarschaft)
+  const lab = new Int32Array(N), stack = new Int32Array(N), sizes = [0];
+  let n = 0;
+  for (let p = 0; p < N; p++) {
+    if (lab[p] || !d[p * 4 + 3]) continue;
+    n++; let top = 0, size = 0;
+    stack[top++] = p; lab[p] = n;
+    while (top) {
+      const q = stack[--top]; size++;
+      const x = q % W;
+      if (x > 0 && !lab[q - 1] && d[(q - 1) * 4 + 3]) { lab[q - 1] = n; stack[top++] = q - 1; }
+      if (x < W - 1 && !lab[q + 1] && d[(q + 1) * 4 + 3]) { lab[q + 1] = n; stack[top++] = q + 1; }
+      if (q >= W && !lab[q - W] && d[(q - W) * 4 + 3]) { lab[q - W] = n; stack[top++] = q - W; }
+      if (q < N - W && !lab[q + W] && d[(q + W) * 4 + 3]) { lab[q + W] = n; stack[top++] = q + W; }
     }
+    sizes.push(size);
   }
-  if (maxX < 0 || (maxX - minX) * (maxY - minY) < c.width * c.height * 0.02) return null; // fast nichts übrig
+  if (!n) return null;
+  let biggest = 0;
+  for (let k = 1; k <= n; k++) if (sizes[k] > biggest) biggest = sizes[k];
+  // Behalten: Hauptteil + große Nebenflächen (z. B. zweiter Schuh, Hosenbein)
+  const keep = new Uint8Array(n + 1);
+  for (let k = 1; k <= n; k++) keep[k] = sizes[k] >= Math.max(biggest * 0.12, N * 0.002) ? 1 : 0;
+
+  // 3. Rest löschen, Begrenzungsrahmen bestimmen
+  let minX = W, minY = H, maxX = -1, maxY = -1, area = 0;
+  for (let p = 0; p < N; p++) {
+    if (!d[p * 4 + 3]) continue;
+    if (!keep[lab[p]]) { d[p * 4 + 3] = 0; continue; }
+    area++;
+    const x = p % W, y = (p - x) / W;
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  if (area < N * 0.01) return null;
+  g.putImageData(img, 0, 0);
+
   const w = maxX - minX + 1, h = maxY - minY + 1;
   const scale = Math.min(1, max / Math.max(w, h));
   const out = document.createElement('canvas');
-  out.width = Math.round(w * scale); out.height = Math.round(h * scale);
+  out.width = Math.max(1, Math.round(w * scale)); out.height = Math.max(1, Math.round(h * scale));
   out.getContext('2d').drawImage(c, minX, minY, w, h, 0, 0, out.width, out.height);
   return canvasBlob(out, 'image/png');
+}
+
+// Bild auf weißen Hintergrund legen (für Gemini und für erneutes Freistellen)
+async function onWhite(blob, max = 1400, pad = 0) {
+  const src = toCanvas(await createImageBitmap(blob), max);
+  const c = document.createElement('canvas');
+  const px = Math.round(Math.max(src.width, src.height) * pad);
+  c.width = src.width + 2 * px; c.height = src.height + 2 * px;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(src, px, px);
+  return c;
 }
 
 let bgLib = null;
@@ -457,8 +503,9 @@ async function processFiles(files) {
           }
         }
         image ??= await canvasBlob(toCanvas(crop, 720));
+        const original = await canvasBlob(toCanvas(crop, 1400), 'image/jpeg', 0.9);
         const { box, ...meta } = d;
-        state.review.push({ id: uid(), ...meta, image, cutout, ai: aiOk, created: Date.now() + di, keep: true });
+        state.review.push({ id: uid(), ...meta, image, original, cutout, ai: aiOk, created: Date.now() + di, keep: true });
       }
     }
   } finally {
@@ -600,6 +647,8 @@ function openItem(id) {
   editing = itemById(id);
   if (!editing) return;
   $('#sheetImg').src = imgUrl(editing);
+  $('#undoImg').style.display = editing.prevImage ? '' : 'none';
+  $('#sheetStatus').textContent = '';
   $('#fName').value = editing.name;
   $('#fCategory').innerHTML = Object.entries(CATEGORIES).map(([k, v]) => `<option value="${k}" ${k === editing.category ? 'selected' : ''}>${v}</option>`).join('');
   $('#fColors').value = editing.colors.join(', ');
@@ -627,6 +676,172 @@ $('#itemSheet').addEventListener('close', async () => {
   updateRollHint();
 });
 $('#fStyles').addEventListener('click', (e) => e.target.closest('.chip')?.classList.toggle('on'));
+
+function fillForm(item) {
+  $('#fName').value = item.name;
+  $('#fCategory').value = item.category;
+  $('#fColors').value = item.colors.join(', ');
+  $('#fFormality').value = item.formality;
+  $('#fFormalVal').textContent = item.formality;
+  $('#fStyles').querySelectorAll('.chip').forEach((b) => b.classList.toggle('on', item.styles.includes(b.dataset.s)));
+}
+async function setItemImage(item, image, extra = {}) {
+  item.prevImage = item.image;
+  Object.assign(item, { image, ...extra });
+  URL.revokeObjectURL(state.urls.get(item.id));
+  state.urls.delete(item.id);
+  await db.put('items', item);
+  if (editing === item) {
+    $('#sheetImg').src = imgUrl(item);
+    $('#undoImg').style.display = '';
+  }
+  renderWardrobe();
+}
+// Hilfsfunktion: Werkzeug-Buttons sperren, Status anzeigen, Fehler abfangen
+async function sheetTask(label, fn) {
+  const btns = document.querySelectorAll('#itemTools button, #itemTools label');
+  btns.forEach((b) => b.classList.add('disabled'));
+  $('#sheetStatus').textContent = label;
+  try { await fn(); $('#sheetStatus').textContent = 'Fertig.'; }
+  catch (e) { $('#sheetStatus').textContent = `Fehler: ${e.message}`; }
+  finally { btns.forEach((b) => b.classList.remove('disabled')); }
+}
+const biggestDet = (dets) => dets.slice().sort((a, b) =>
+  (b.box[2] - b.box[0]) * (b.box[3] - b.box[1]) - (a.box[2] - a.box[0]) * (a.box[3] - a.box[1]))[0];
+
+$('#reCutBtn').addEventListener('click', () => sheetTask('Hintergrund wird neu entfernt…', async () => {
+  const item = editing;
+  const src = item.original || await canvasBlob(await onWhite(item.image, 1400, 0.06), 'image/png');
+  const png = await trimTransparent(await removeBg(src));
+  if (!png) throw new Error('Danach war kaum noch etwas übrig. Probier „Neues Foto“.');
+  await setItemImage(item, png, { cutout: true });
+}));
+
+$('#reDetectBtn').addEventListener('click', () => sheetTask('KI erkennt das Teil neu…', async () => {
+  const item = editing;
+  const dets = await detectItems(await canvasBlob(await onWhite(item.original || item.image, 1024, 0.04)));
+  if (!dets.length) throw new Error('Die KI hat nichts erkannt.');
+  const { box, ...meta } = biggestDet(dets);
+  Object.assign(item, meta, { ai: true });
+  await db.put('items', item);
+  fillForm(item);
+  renderWardrobe();
+  updateRollHint();
+}));
+
+$('#newPhotoInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  sheetTask('Neues Foto wird verarbeitet…', async () => {
+    const item = editing;
+    const big = toCanvas(await createImageBitmap(file), 1800);
+    let box = [0, 0, 1000, 1000], meta = null;
+    if (settings.key) {
+      try {
+        const dets = await detectItems(await canvasBlob(toCanvas(big, 1024)));
+        if (dets.length) ({ box, ...meta } = biggestDet(dets));
+      } catch (err) { showError(`KI-Erkennung fehlgeschlagen: ${err.message}`); }
+    }
+    const crop = cropBox(big, box);
+    $('#sheetStatus').textContent = 'Hintergrund wird entfernt…';
+    const png = await trimTransparent(await removeBg(await canvasBlob(crop, 'image/png')));
+    const original = await canvasBlob(toCanvas(crop, 1400), 'image/jpeg', 0.9);
+    await setItemImage(item, png || await canvasBlob(toCanvas(crop, 720)), { original, cutout: !!png, ...(meta ? { ...meta, ai: true } : {}) });
+    fillForm(item);
+    updateRollHint();
+  });
+});
+
+$('#undoImg').addEventListener('click', async () => {
+  const item = editing;
+  if (!item?.prevImage) return;
+  const cur = item.image;
+  item.image = item.prevImage;
+  item.prevImage = cur;
+  URL.revokeObjectURL(state.urls.get(item.id));
+  state.urls.delete(item.id);
+  await db.put('items', item);
+  $('#sheetImg').src = imgUrl(item);
+  $('#sheetStatus').textContent = 'Vorheriges Bild wiederhergestellt.';
+  renderWardrobe();
+});
+
+/* ---------- Radierer ---------- */
+const eraser = { item: null, canvas: null, ctx: null, undo: [], drawing: false, last: null };
+$('#eraseBtn').addEventListener('click', async () => {
+  const item = editing;
+  const bmp = await createImageBitmap(item.image);
+  const c = $('#eraseCanvas');
+  c.width = bmp.width; c.height = bmp.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.drawImage(bmp, 0, 0);
+  Object.assign(eraser, { item, canvas: c, ctx, undo: [], drawing: false, last: null });
+  $('#eraseUndo').disabled = true;
+  $('#eraseSheet').showModal();
+});
+function erasePos(e) {
+  const r = eraser.canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (eraser.canvas.width / r.width), y: (e.clientY - r.top) * (eraser.canvas.height / r.height), k: eraser.canvas.width / r.width };
+}
+function eraseAt(from, to) {
+  const { ctx } = eraser;
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.lineWidth = Number($('#eraseSize').value) * to.k;
+  ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x + 0.01, to.y); ctx.stroke();
+  ctx.restore();
+}
+$('#eraseCanvas').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  eraser.canvas.setPointerCapture(e.pointerId);
+  eraser.undo.push(eraser.ctx.getImageData(0, 0, eraser.canvas.width, eraser.canvas.height));
+  if (eraser.undo.length > 15) eraser.undo.shift();
+  $('#eraseUndo').disabled = false;
+  eraser.drawing = true;
+  eraser.last = erasePos(e);
+  eraseAt(eraser.last, eraser.last);
+});
+$('#eraseCanvas').addEventListener('pointermove', (e) => {
+  if (!eraser.drawing) return;
+  const p = erasePos(e);
+  eraseAt(eraser.last, p);
+  eraser.last = p;
+});
+['pointerup', 'pointercancel'].forEach((t) => $('#eraseCanvas').addEventListener(t, () => { eraser.drawing = false; }));
+$('#eraseUndo').addEventListener('click', () => {
+  const snap = eraser.undo.pop();
+  if (snap) eraser.ctx.putImageData(snap, 0, 0);
+  $('#eraseUndo').disabled = !eraser.undo.length;
+});
+$('#eraseSheet').addEventListener('close', async () => {
+  if ($('#eraseSheet').returnValue !== 'save' || !eraser.undo.length) return;
+  const png = await trimTransparent(await canvasBlob(eraser.canvas, 'image/png'));
+  if (!png) return toast('Da wäre nichts mehr übrig, Änderung verworfen.');
+  await setItemImage(eraser.item, png, { cutout: true });
+  $('#sheetStatus').textContent = 'Radierte Version gespeichert.';
+});
+
+/* ---------- Alle Bilder aufräumen ---------- */
+$('#cleanAllBtn').addEventListener('click', async () => {
+  const list = state.items.filter((i) => i.cutout);
+  if (!list.length) return toast('Keine freigestellten Bilder vorhanden.');
+  const btn = $('#cleanAllBtn');
+  btn.disabled = true;
+  let changed = 0;
+  for (const [n, item] of list.entries()) {
+    btn.textContent = `Räume auf… ${n + 1}/${list.length}`;
+    try {
+      const png = await trimTransparent(item.image);
+      if (png) { await setItemImage(item, png); changed++; }
+    } catch (e) { console.warn(e); }
+  }
+  btn.disabled = false;
+  btn.textContent = 'Alle Bilder aufräumen';
+  toast(`${changed} Bilder aufgeräumt. Pro Teil im Schrank rückgängig machbar.`, 4000);
+});
 $('#fFormality').addEventListener('input', (e) => { $('#fFormalVal').textContent = e.target.value; });
 
 /* ---------- Einstellungen ---------- */
@@ -670,7 +885,7 @@ $('#styleProfile').addEventListener('input', (e) => {
 });
 
 $('#exportBtn').addEventListener('click', async () => {
-  const items = await Promise.all(state.items.map(async (i) => ({ ...i, image: await blobToDataUrl(i.image) })));
+  const items = await Promise.all(state.items.map(async ({ prevImage, ...i }) => ({ ...i, image: await blobToDataUrl(i.image), original: i.original ? await blobToDataUrl(i.original) : undefined })));
   const blob = new Blob([JSON.stringify({ v: 2, items, outfits: state.outfits, profile: settings.profile, feedback: feedback.list })], { type: 'application/json' });
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `fitcheck-backup-${new Date().toISOString().slice(0, 10)}.json` });
   a.click();
@@ -684,6 +899,7 @@ $('#importInput').addEventListener('change', async (e) => {
     for (const i of data.items) {
       const src = i.image.startsWith('data:') ? i.image : `data:image/jpeg;base64,${i.image}`;
       i.image = await (await fetch(src)).blob();
+      if (typeof i.original === 'string') i.original = await (await fetch(i.original)).blob();
       delete i.pending;
       await db.put('items', i);
     }
@@ -753,6 +969,7 @@ async function load() {
 }
 
 if (localStorage.getItem('model') === 'gemini-2.5-flash') localStorage.setItem('model', DEFAULT_MODEL);
+if (!localStorage.getItem('bgMigrated7')) { localStorage.setItem('bgModel', 'isnet_fp16'); localStorage.setItem('bgMigrated7', '1'); }
 $('#apiKey').value = settings.key;
 $('#bgModel').value = settings.bgModel;
 $('#styleProfile').value = settings.profile;
@@ -769,7 +986,7 @@ renderModelSelect();
 renderStyleChips();
 load();
 
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 $('#appVersion').textContent = `Version ${APP_VERSION} · Modell: ${settings.model}`;
 if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
   // Neue Version gefunden -> Seite einmal neu laden, damit sie sofort aktiv ist

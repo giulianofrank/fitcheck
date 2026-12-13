@@ -12,7 +12,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
   <title>Fitcheck</title>
 </head>
 <body>
@@ -90,8 +90,8 @@
         </div>
         <p class="label">Freistellen</p>
         <select id="bgModel">
-          <option value="isnet_quint8">Schnell (lädt einmalig ca. 40 MB)</option>
-          <option value="isnet_fp16">Bessere Kanten (lädt einmalig ca. 80 MB)</option>
+          <option value="isnet_fp16">Beste Qualität (lädt einmalig ca. 80 MB)</option>
+          <option value="isnet_quint8">Schneller, ungenauer (ca. 40 MB)</option>
         </select>
         <p class="hint">Läuft direkt auf deinem Gerät, ohne Kosten. Beim ersten Foto wird das Modell einmal geladen.</p>
         <button id="saveSettings" class="btn primary">Speichern</button>
@@ -105,6 +105,12 @@
           <label class="btn grow">Importieren<input id="importInput" type="file" accept="application/json" hidden></label>
         </div>
         <p class="hint">Alle Fotos und Outfits liegen nur lokal im Browser. Ab und zu exportieren schadet nicht.</p>
+      </div>
+
+      <div class="card">
+        <p class="label">Bilder</p>
+        <button id="cleanAllBtn" class="btn grow" style="width:100%">Alle Bilder aufräumen</button>
+        <p class="hint">Entfernt kleine Reste wie Bodenstücke und schneidet jedes Bild eng zu, damit Teile in der Collage nicht winzig wirken. Läuft auf dem Gerät, ohne KI-Kontingent.</p>
       </div>
 
       <p id="appVersion" class="hint" style="text-align:center"></p>
@@ -127,6 +133,14 @@
   <dialog id="itemSheet" class="sheet">
     <form method="dialog" id="itemForm">
       <img id="sheetImg" alt="">
+      <div id="itemTools" class="tools">
+        <button type="button" id="reCutBtn" class="btn small">✨ Neu freistellen</button>
+        <button type="button" id="eraseBtn" class="btn small">🩹 Radierer</button>
+        <button type="button" id="reDetectBtn" class="btn small">🔍 Neu erkennen</button>
+        <label class="btn small">📷 Neues Foto<input id="newPhotoInput" type="file" accept="image/*" hidden></label>
+        <button type="button" id="undoImg" class="btn small">↩︎ Bild zurück</button>
+      </div>
+      <p id="sheetStatus" class="hint"></p>
       <label class="field"><span class="label">Name</span><input id="fName" type="text"></label>
       <label class="field"><span class="label">Kategorie</span><select id="fCategory"></select></label>
       <label class="field"><span class="label">Farben (mit Komma)</span><input id="fColors" type="text"></label>
@@ -154,9 +168,24 @@
     </form>
   </dialog>
 
+  <!-- Radierer -->
+  <dialog id="eraseSheet" class="sheet">
+    <form method="dialog">
+      <h2 class="sheet-title">Radierer</h2>
+      <p class="hint">Mit dem Finger über Reste wischen, z. B. Boden oder Bügel.</p>
+      <div class="erase-wrap"><canvas id="eraseCanvas"></canvas></div>
+      <label class="field"><span class="label">Pinselgröße</span><input id="eraseSize" type="range" min="6" max="60" value="22"></label>
+      <div class="row">
+        <button type="button" id="eraseUndo" class="btn">↩︎</button>
+        <button value="cancel" class="btn grow">Abbrechen</button>
+        <button value="save" class="btn primary grow">Übernehmen</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="errorBox" class="errorbox"><span></span><button aria-label="Schließen">✕</button></div>
   <div id="toast"></div>
 
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

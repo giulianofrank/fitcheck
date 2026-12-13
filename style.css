@@ -180,3 +180,18 @@ textarea {
 .errorbox span { flex: 1; }
 .errorbox button { background: none; border: 0; color: #fff; font-size: 16px; cursor: pointer; padding: 0 2px; }
 #rollHint { font-weight: 600; }
+
+/* ---------- v7: Werkzeuge & Radierer ---------- */
+.sheet img#sheetImg { background: #fff; object-fit: contain; padding: 8px; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tools .btn { flex: 1 1 auto; }
+.tools .disabled, .btn.disabled { opacity: .45; pointer-events: none; }
+#sheetStatus:empty { display: none; }
+.erase-wrap {
+  margin-top: 10px; border-radius: 12px; overflow: hidden; display: flex; justify-content: center;
+  background-color: #fff;
+  background-image: linear-gradient(45deg, #eee 25%, transparent 25%), linear-gradient(-45deg, #eee 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #eee 75%), linear-gradient(-45deg, transparent 75%, #eee 75%);
+  background-size: 20px 20px; background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+#eraseCanvas { max-width: 100%; max-height: 52vh; touch-action: none; display: block; }
