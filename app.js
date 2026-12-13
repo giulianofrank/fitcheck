@@ -78,6 +78,13 @@ function toast(msg, ms = 2600) {
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.remove('show'), ms);
 }
+function showError(msg) {
+  const box = $('#errorBox');
+  box.querySelector('span').textContent = msg;
+  box.style.display = 'flex';
+}
+$('#errorBox button').addEventListener('click', () => { $('#errorBox').style.display = 'none'; });
+const needsAi = (i) => (i.ai === undefined ? i.name !== 'Neues Teil' : i.ai) === false;
 function setStatus(msg) {
   const s = $('#procStatus');
   s.textContent = msg || '';
@@ -322,6 +329,15 @@ function renderWardrobe() {
       <span class="tag">${esc(i.name)}</span>
     </button>`).join('');
   $('#wardrobeEmpty').style.display = state.items.length ? 'none' : 'block';
+  const missing = state.items.filter(needsAi).length;
+  const banner = $('#aiBanner');
+  banner.style.display = missing ? 'block' : 'none';
+  if (missing) {
+    banner.querySelector('p').textContent = settings.key
+      ? `${missing} ${missing === 1 ? 'Teil wurde' : 'Teile wurden'} noch nicht von der KI erkannt. Ohne Erkennung weiß die App nicht, was Hose, Schuhe oder Accessoire ist.`
+      : `${missing} ${missing === 1 ? 'Teil wurde' : 'Teile wurden'} nicht erkannt, weil kein Gemini-Key gespeichert ist. Trag ihn unter „Setup“ ein, dann hier auf „Jetzt erkennen“.`;
+    $('#reanalyzeBtn').disabled = !settings.key || state.busy;
+  }
 }
 
 function outfitHtml(o, { saved = false } = {}) {
@@ -350,7 +366,10 @@ function renderSaved() {
 function updateRollHint() {
   const has = (c) => state.items.some((i) => i.category === c);
   let hint = '';
+  const missing = state.items.filter(needsAi).length;
   if (!state.items.length) hint = 'Lade zuerst ein paar Teile im Schrank hoch.';
+  else if (!settings.key && missing) hint = 'Deine Teile wurden noch nicht erkannt, weil kein Gemini-Key gespeichert ist. Trag ihn unter „Setup“ ein und tippe dann im Schrank auf „Jetzt erkennen“.';
+  else if (missing) hint = `${missing} Teile sind noch nicht erkannt. Geh in den Schrank und tippe auf „Jetzt erkennen“.`;
   else if (!(has('oberteil') && has('hose')) && !has('kleid')) hint = 'Für ein komplettes Outfit fehlt noch ein Oberteil, eine Hose oder ein Kleid.';
   else if (!settings.key) hint = 'Ohne API-Key wird zufällig gewürfelt. Für Outfits in deinem Stil: Key unter „Setup“ eintragen.';
   else if (state.style === MY_STYLE && !settings.profile.trim()) hint = 'Tipp: Beschreib oben unter „Mein Stil“, wie du dich kleiden willst.';
@@ -373,9 +392,10 @@ async function processFiles(files) {
       let dets = [];
       if (settings.key) {
         setStatus(`${tag}KI sucht die einzelnen Teile…`);
-        try { dets = await detectItems(await canvasBlob(toCanvas(big, 1024))); } catch (e) { toast(e.message, 4000); }
+        try { dets = await detectItems(await canvasBlob(toCanvas(big, 1024))); } catch (e) { showError(`KI-Erkennung fehlgeschlagen: ${e.message}`); }
       }
-      if (!dets.length) dets = [{ box: [0, 0, 1000, 1000], ...cleanMeta({ name: 'Neues Teil', category: 'oberteil' }) }];
+      const aiOk = dets.length > 0;
+      if (!aiOk) dets = [{ box: [0, 0, 1000, 1000], ...cleanMeta({ name: 'Neues Teil', category: 'oberteil' }) }];
 
       for (const [di, d] of dets.entries()) {
         setStatus(`${tag}Hintergrund entfernen ${di + 1}/${dets.length}…`);
@@ -393,7 +413,7 @@ async function processFiles(files) {
         }
         image ??= await canvasBlob(toCanvas(crop, 720));
         const { box, ...meta } = d;
-        state.review.push({ id: uid(), ...meta, image, cutout, created: Date.now() + di, keep: true });
+        state.review.push({ id: uid(), ...meta, image, cutout, ai: aiOk, created: Date.now() + di, keep: true });
       }
     }
   } finally {
@@ -441,6 +461,56 @@ $('#reviewSheet').addEventListener('close', async () => {
   updateRollHint();
 });
 
+// Bereits gespeicherte Teile nachträglich erkennen. Ein Foto mit mehreren Teilen wird dabei aufgeteilt.
+async function reanalyze() {
+  const todo = state.items.filter(needsAi);
+  if (!todo.length || state.busy) return;
+  state.busy = true;
+  renderWardrobe();
+  let done = 0, created = 0;
+  try {
+    for (const [n, item] of todo.entries()) {
+      setStatus(`KI erkennt Foto ${n + 1}/${todo.length}…`);
+      const big = toCanvas(await createImageBitmap(item.image), 1800);
+      const white = document.createElement('canvas');
+      white.width = big.width; white.height = big.height;
+      const g = white.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, white.width, white.height); g.drawImage(big, 0, 0);
+      const dets = await detectItems(await canvasBlob(toCanvas(white, 1024)));
+      if (!dets.length) continue;
+      if (dets.length === 1) {
+        const { box, ...meta } = dets[0];
+        Object.assign(item, meta, { ai: true });
+        await db.put('items', item);
+      } else {
+        for (const [di, d] of dets.entries()) {
+          const crop = cropBox(big, d.box, 0.02);
+          let image = item.cutout ? await trimTransparent(await canvasBlob(crop, 'image/png')) : null;
+          image ??= await canvasBlob(toCanvas(crop, 720));
+          const { box, ...meta } = d;
+          const ni = { id: uid(), ...meta, image, cutout: item.cutout, ai: true, created: item.created + di + 1 };
+          await db.put('items', ni);
+          state.items.push(ni);
+          created++;
+        }
+        await db.del('items', item.id);
+        state.items = state.items.filter((i) => i !== item);
+      }
+      done++;
+      state.items.sort((a, b) => b.created - a.created);
+      renderWardrobe();
+    }
+    toast(created ? `Fertig: ${done} Fotos erkannt, ${created} einzelne Teile daraus gemacht.` : `Fertig: ${done} Teile erkannt.`, 4000);
+  } catch (e) {
+    showError(`KI-Erkennung fehlgeschlagen: ${e.message}`);
+  } finally {
+    state.busy = false;
+    setStatus('');
+    renderWardrobe();
+    updateRollHint();
+  }
+}
+
 /* ---------- Outfit ---------- */
 async function roll() {
   const btn = $('#rollBtn');
@@ -453,7 +523,7 @@ async function roll() {
   try {
     if (settings.key) o = { ...(await aiOutfit(state.style, weather, occasion)), source: 'ai' };
   } catch (e) {
-    toast(`${e.message} Würfle ohne KI.`, 4000);
+    showError(`Outfit per KI fehlgeschlagen, deshalb zufällig gewürfelt: ${e.message}`);
   }
   o ??= { ...localOutfit(state.style, weather), source: 'local' };
   state.current = { ...o, style: state.style };
@@ -531,11 +601,21 @@ $('#loadModels').addEventListener('click', async () => {
       .filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini/.test(m.name) && /flash/.test(m.name) && !/image|tts|audio|live/.test(m.name))
       .map((m) => m.name.replace('models/', ''));
     renderModelSelect(models);
-    $('#settingsMsg').textContent = `Key funktioniert. ${models.length} Flash-Modelle gefunden.`;
+    localStorage.setItem('apiKey', key);
+    $('#settingsMsg').textContent = `Key funktioniert und ist gespeichert. ${models.length} Flash-Modelle gefunden.`;
+    updateRollHint();
+    renderWardrobe();
   } catch (e) {
     $('#settingsMsg').textContent = `Fehler: ${e.message}`;
   }
 });
+$('#apiKey').addEventListener('input', (e) => {
+  localStorage.setItem('apiKey', e.target.value.trim());
+  $('#settingsMsg').textContent = e.target.value.trim() ? 'Key gespeichert. Tipp auf „Laden“, um ihn zu testen.' : '';
+  updateRollHint();
+  renderWardrobe();
+});
+$('#model').addEventListener('change', (e) => localStorage.setItem('model', e.target.value));
 $('#saveSettings').addEventListener('click', () => {
   localStorage.setItem('apiKey', $('#apiKey').value.trim());
   localStorage.setItem('model', $('#model').value || DEFAULT_MODEL);
@@ -606,6 +686,7 @@ $('#wardrobeGrid').addEventListener('click', (e) => {
 });
 $('#fileInput').addEventListener('change', (e) => { processFiles([...e.target.files]); e.target.value = ''; });
 $('#rollBtn').addEventListener('click', roll);
+$('#reanalyzeBtn').addEventListener('click', reanalyze);
 $('#outfitResult').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;

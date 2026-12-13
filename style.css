@@ -167,3 +167,16 @@ textarea {
 }
 .sheet-title { margin: 0 0 4px; font-size: 22px; }
 #reviewGrid { margin: 12px 0; }
+
+/* ---------- v3: Hinweise & Fehler ---------- */
+.banner { display: none; border-color: #d9a400; background: color-mix(in srgb, #ffcc00 12%, var(--card)); }
+.banner p { margin: 0 0 10px; font-size: 14px; }
+.banner .btn { width: 100%; margin-top: 0; }
+.errorbox {
+  display: none; position: fixed; left: 12px; right: 12px; top: calc(10px + var(--safe-t)); z-index: 50;
+  background: #b3261e; color: #fff; border-radius: 12px; padding: 12px 14px; gap: 10px; align-items: flex-start;
+  font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.25); max-width: 616px; margin: 0 auto;
+}
+.errorbox span { flex: 1; }
+.errorbox button { background: none; border: 0; color: #fff; font-size: 16px; cursor: pointer; padding: 0 2px; }
+#rollHint { font-weight: 600; }
