@@ -1,4 +1,4 @@
-const CACHE = 'fitcheck-v4';
+const CACHE = 'fitcheck-v5';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-512.png', 'mein-stil.txt'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {

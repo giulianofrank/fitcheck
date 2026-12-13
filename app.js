@@ -7,7 +7,7 @@ const CATEGORIES = {
   oberteil: 'Oberteil', hose: 'Hose/Rock', kleid: 'Kleid/Einteiler', jacke: 'Jacke/Mantel',
   schuhe: 'Schuhe', accessoire: 'Accessoire',
 };
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const BG_LIB = 'https://cdn.jsdelivr.net/npm/@imgly/background-removal@1.7.0/+esm';
 const $ = (s) => document.querySelector(s);
 
@@ -167,11 +167,28 @@ async function removeBg(blob) {
 }
 
 /* ---------- Gemini ---------- */
-async function gemini(parts, temperature = 0.4) {
+// Beste verfügbare Flash-Variante wählen (Lite bevorzugt: großzügigstes Gratis-Kontingent)
+const modelVersion = (m) => parseFloat((m.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+function pickBest(models) {
+  const usable = models.filter((m) => /^gemini-[\d.]+-flash(-lite)?$/.test(m));
+  const byVer = (a, b) => modelVersion(b) - modelVersion(a);
+  return usable.filter((m) => m.endsWith('-lite')).sort(byVer)[0] || usable.sort(byVer)[0] || null;
+}
+async function listModels(key = settings.key) {
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key } });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d?.error?.message || r.statusText);
+  return d.models
+    .filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini/.test(m.name) && /flash/.test(m.name) && !/image|tts|audio|live/.test(m.name))
+    .map((m) => m.name.replace('models/', ''));
+}
+
+async function gemini(parts, temperature = 0.4, attempt = 0) {
   if (!settings.key) throw new Error('Kein API-Key. Trag ihn unter „Setup“ ein.');
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`;
+  const model = settings.model;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const generationConfig = { responseMimeType: 'application/json', temperature };
-  if (/2\.5-flash/.test(settings.model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  if (/2\.5-flash/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.key },
@@ -179,11 +196,39 @@ async function gemini(parts, temperature = 0.4) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 429) throw new Error('Gratis-Limit erreicht, kurz warten und nochmal probieren.');
-    throw new Error(`Gemini: ${data?.error?.message || res.statusText}`);
+    const msg = data?.error?.message || res.statusText;
+
+    // Modell abgeschaltet oder unbekannt: auf das empfohlene bzw. beste verfügbare Modell wechseln
+    if (attempt < 2 && res.status !== 429 && /no longer available|not found|not supported|deprecated|update your code/i.test(msg)) {
+      let next = msg.match(/use (?:models\/)?(gemini-[\w.-]+)/i)?.[1];
+      if (!next) { try { next = pickBest(await listModels()); } catch { /* egal */ } }
+      if (next && next !== model) {
+        localStorage.setItem('model', next);
+        renderModelSelect();
+        toast(`Gemini-Modell gewechselt auf ${next}`, 3500);
+        return gemini(parts, temperature, attempt + 1);
+      }
+    }
+
+    // Gratis-Limit: pro Minute -> warten und erneut versuchen, pro Tag -> abbrechen
+    if (res.status === 429) {
+      const daily = /per ?day|PerDay|daily/i.test(msg + JSON.stringify(data?.error?.details || ''));
+      if (!daily && attempt < 6) {
+        const hint = (data?.error?.details || []).find((d) => d.retryDelay)?.retryDelay;
+        const secs = Math.min(70, Math.ceil(parseFloat(hint) || 20) + 2);
+        const prev = $('#procStatus').textContent;
+        for (let t = secs; t > 0; t--) { setStatus(`Gratis-Limit pro Minute erreicht, geht in ${t} s automatisch weiter…`); await sleep(1000); }
+        setStatus(prev);
+        return gemini(parts, temperature, attempt + 1);
+      }
+      throw new Error(daily
+        ? 'Tageslimit des Gratis-Kontingents erreicht. Morgen weitermachen, alles bisher Erkannte bleibt gespeichert.'
+        : 'Gratis-Limit erreicht, bitte in ein paar Minuten nochmal probieren.');
+    }
+    throw new Error(`Gemini (${model}): ${msg}`);
   }
   const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-  try { return JSON.parse(text.replace(/^```(json)?|```$/g, '')); } catch { throw new Error('Gemini hat keine gültige Antwort geliefert.'); }
+  try { return JSON.parse(text.replace(/^```(json)?|```$/g, '').trim()); } catch { throw new Error('Gemini hat keine gültige Antwort geliefert.'); }
 }
 
 function cleanMeta(r) {
@@ -594,15 +639,11 @@ $('#loadModels').addEventListener('click', async () => {
   const key = $('#apiKey').value.trim();
   if (!key) return toast('Erst API-Key eintragen.');
   try {
-    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': key } });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d?.error?.message || r.statusText);
-    const models = d.models
-      .filter((m) => m.supportedGenerationMethods?.includes('generateContent') && /gemini/.test(m.name) && /flash/.test(m.name) && !/image|tts|audio|live/.test(m.name))
-      .map((m) => m.name.replace('models/', ''));
-    renderModelSelect(models);
+    const models = await listModels(key);
     localStorage.setItem('apiKey', key);
-    $('#settingsMsg').textContent = `Key funktioniert und ist gespeichert. ${models.length} Flash-Modelle gefunden.`;
+    if (!models.includes(settings.model)) localStorage.setItem('model', pickBest(models) || models[0] || DEFAULT_MODEL);
+    renderModelSelect(models);
+    $('#settingsMsg').textContent = `Key funktioniert und ist gespeichert. Modell: ${settings.model}.`;
     updateRollHint();
     renderWardrobe();
   } catch (e) {
@@ -711,6 +752,7 @@ async function load() {
   updateRollHint();
 }
 
+if (localStorage.getItem('model') === 'gemini-2.5-flash') localStorage.setItem('model', DEFAULT_MODEL);
 $('#apiKey').value = settings.key;
 $('#bgModel').value = settings.bgModel;
 $('#styleProfile').value = settings.profile;
