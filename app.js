@@ -290,7 +290,7 @@ function cleanMeta(r) {
 
 async function detectItems(jpegBlob) {
   const prompt = `Finde auf diesem Foto JEDES einzelne Kleidungsstück, jedes Paar Schuhe und jedes Accessoire (z. B. Cap, Mütze, Gürtel, Tasche, Sonnenbrille, Uhr, Kette, Schal).
-Ein Paar Schuhe ist EIN Eintrag. Ignoriere Personen, Möbel, Boden, Bügel und Verpackungen. Teile, die stark verdeckt sind, trotzdem aufnehmen, solange man sie erkennt.
+Ein Paar Schuhe (linker UND rechter Schuh) ist IMMER genau EIN Eintrag mit EINER Box, die beide Schuhe umschließt. Niemals einzelne Schuhe eines Paares getrennt aufführen. Ignoriere Personen, Möbel, Boden, Bügel und Verpackungen. Teile, die stark verdeckt sind, trotzdem aufnehmen, solange man sie erkennt.
 Antworte NUR mit einem JSON-Array, ein Objekt pro Teil:
 [{
   "box_2d": [ymin, xmin, ymax, xmax] (ganze Zahlen 0-1000, eng um das Teil),
@@ -303,9 +303,41 @@ Antworte NUR mit einem JSON-Array, ein Objekt pro Teil:
 }]`;
   const r = await gemini([{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: await blobToB64(jpegBlob) } }], 0.1);
   const list = Array.isArray(r) ? r : (r.items || r.objects || []);
-  return list
+  const dets = list
     .filter((d) => Array.isArray(d.box_2d) && d.box_2d.length === 4)
-    .map((d) => ({ box: d.box_2d, ...cleanMeta(d) }));
+    .map((d) => ({ box: d.box_2d.map(Number), ...cleanMeta(d) }));
+  return mergeShoePairs(dets);
+}
+
+// Gemini markiert Schuhe manchmal einzeln. Zwei ähnliche Schuhe nah beieinander = ein Paar.
+function mergeShoePairs(dets) {
+  const shoes = dets.filter((d) => d.category === 'schuhe');
+  if (shoes.length < 2) return dets;
+  const rest = dets.filter((d) => d.category !== 'schuhe');
+  const area = ([y0, x0, y1, x1]) => Math.max(1, (y1 - y0) * (x1 - x0));
+  const gap = (a, b) => Math.max(0, Math.max(a[1], b[1]) - Math.min(a[3], b[3]), Math.max(a[0], b[0]) - Math.min(a[2], b[2]));
+  const sameColor = (a, b) => !a.colors.length || !b.colors.length
+    || a.colors.some((c) => b.colors.some((k) => k.toLowerCase().includes(c.toLowerCase()) || c.toLowerCase().includes(k.toLowerCase())));
+  const used = new Set();
+  const out = [];
+  for (const [i, a] of shoes.entries()) {
+    if (used.has(i)) continue;
+    let best = -1, bestGap = Infinity;
+    for (const [j, b] of shoes.entries()) {
+      if (j === i || used.has(j)) continue;
+      const ratio = area(a.box) / area(b.box);
+      const size = Math.max(a.box[2] - a.box[0], a.box[3] - a.box[1], b.box[2] - b.box[0], b.box[3] - b.box[1]);
+      const g = gap(a.box, b.box);
+      if (ratio > 0.4 && ratio < 2.5 && g < size * 0.8 && sameColor(a, b) && g < bestGap) { best = j; bestGap = g; }
+    }
+    used.add(i);
+    if (best < 0) { out.push(a); continue; }
+    used.add(best);
+    const b = shoes[best];
+    out.push({ ...a, box: [Math.min(a.box[0], b.box[0]), Math.min(a.box[1], b.box[1]), Math.max(a.box[2], b.box[2]), Math.max(a.box[3], b.box[3])],
+      name: a.name.replace(/\b(linker|rechter|linke|rechte)\s+/i, '').replace(/^(Linker|Rechter) /, '').replace(/^./, (c) => c.toUpperCase()) });
+  }
+  return [...rest, ...out];
 }
 
 const shuffle = (a) => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -986,7 +1018,7 @@ renderModelSelect();
 renderStyleChips();
 load();
 
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 $('#appVersion').textContent = `Version ${APP_VERSION} · Modell: ${settings.model}`;
 if ('serviceWorker' in navigator && !['localhost', '127.0.0.1'].includes(location.hostname)) {
   // Neue Version gefunden -> Seite einmal neu laden, damit sie sofort aktiv ist

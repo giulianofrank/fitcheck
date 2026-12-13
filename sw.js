@@ -1,4 +1,4 @@
-const VERSION = 7;
+const VERSION = 8;
 const CACHE = `fitcheck-v${VERSION}`;
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.json', 'icon.svg', 'icon-180.png', 'icon-512.png', 'mein-stil.txt'];
 self.addEventListener('install', (e) => {
